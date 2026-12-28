@@ -160,12 +160,12 @@ $EmbeddedConfig = @{
             Required         = $true
         },
 
-        @{
-            Name     = 'Docker'
-            Command  = 'docker'
-            Required = $true
-            WingetId = 'Docker.DockerDesktop'
-        },
+#        @{
+#            Name     = 'Docker'
+#            Command  = 'docker'
+#            Required = $true
+#            WingetId = 'Docker.DockerDesktop'
+#        },
 
         @{
             Name     = 'Git'
@@ -206,7 +206,7 @@ $EmbeddedConfig = @{
         @{
             Name          = 'MySQL'
             Service       = 'wampmysqld64'
-            Version       = '8.4.x'
+            Version       = '8.0.x'
             Required      = $true
             MustBeRunning = $true
         }
