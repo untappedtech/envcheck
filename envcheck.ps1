@@ -45,6 +45,23 @@
 
     When combined with -Bootstrap without -Yes, installations are skipped.
 
+.PARAMETER CompareEnvA
+    Path to the first .env configuration file (Environment A) for comparison
+    and drift detection mode. Must be used with -CompareEnvB.
+
+.PARAMETER CompareEnvB
+    Path to the second .env configuration file (Environment B) for comparison
+    and drift detection mode. Must be used with -CompareEnvA.
+
+.PARAMETER CompareFilter
+    Optional category filter(s) for displayed rows in .env comparison mode.
+    Valid values: All, MissingFromA, MissingFromB, Different, EmptyVsPopulated,
+    Identical. Defaults to All.
+
+.PARAMETER RevealKeys
+    Optional list of exact variable names whose values may be revealed in
+    .env comparison mode. All other values remain masked as ********.
+
 .EXAMPLE
     .\envcheck.ps1
 
@@ -59,6 +76,15 @@
 
 .EXAMPLE
     .\envcheck.ps1 -Bootstrap -NonInteractive -Yes
+
+.EXAMPLE
+    .\envcheck.ps1 -CompareEnvA .\.env.dev -CompareEnvB .\.env.prod
+
+.EXAMPLE
+    .\envcheck.ps1 -CompareEnvA .\.env.dev -CompareEnvB .\.env.prod -CompareFilter Different,MissingFromB
+
+.EXAMPLE
+    .\envcheck.ps1 -CompareEnvA .\.env.dev -CompareEnvB .\.env.prod -RevealKeys APP_ENV
 #>
 
 [CmdletBinding()]
@@ -67,7 +93,12 @@ param(
     [string]$Config,
     [switch]$Bootstrap,
     [switch]$Yes,
-    [switch]$NonInteractive
+    [switch]$NonInteractive,
+    [string]$CompareEnvA,
+    [string]$CompareEnvB,
+    [ValidateSet('All', 'MissingFromA', 'MissingFromB', 'Different', 'EmptyVsPopulated', 'Identical')]
+    [string[]]$CompareFilter = @('All'),
+    [string[]]$RevealKeys = @()
 )
 
 Set-StrictMode -Version Latest
@@ -2404,10 +2435,404 @@ function Write-EnvCheckSummary {
 
 
 # ============================================================================
+# Environment configuration comparison (.env)
+# ============================================================================
+
+<#
+.SYNOPSIS
+    Parses lines from a .env configuration file into a key-value dictionary.
+
+.DESCRIPTION
+    Safely parses dotenv-style entries without executing content or performing
+    variable interpolation. Supports blank lines, # comments, optional leading
+    "export ", values containing "=", and matching single or double outer quotes.
+
+    Parse error messages intentionally exclude raw line contents so secrets
+    are never exposed.
+#>
+function ConvertFrom-DotEnvContent {
+    param(
+        [string[]]$Lines = @(),
+        [string]$SourceLabel = 'input'
+    )
+
+    $entries = [System.Collections.Generic.Dictionary[string, string]]::new(
+        [System.StringComparer]::Ordinal
+    )
+
+    $lineNumber = 0
+
+    foreach ($line in $Lines) {
+        $lineNumber++
+
+        if ($null -eq $line) {
+            continue
+        }
+
+        $trimmed = $line.Trim()
+
+        if ($trimmed.Length -eq 0 -or $trimmed.StartsWith('#')) {
+            continue
+        }
+
+        $work = $trimmed -replace '^export\s+', ''
+        $separatorIndex = $work.IndexOf('=')
+
+        if ($separatorIndex -lt 1) {
+            throw "Invalid .env syntax in '$SourceLabel' on line $lineNumber."
+        }
+
+        $key = $work.Substring(0, $separatorIndex).Trim()
+
+        if ([string]::IsNullOrWhiteSpace($key)) {
+            throw "Invalid .env syntax in '$SourceLabel' on line $lineNumber."
+        }
+
+        $rawValue = $work.Substring($separatorIndex + 1).Trim()
+        $value = $rawValue
+
+        if ($rawValue.Length -ge 2) {
+            if ($rawValue.StartsWith('"') -and $rawValue.EndsWith('"')) {
+                $inner = $rawValue.Substring(1, $rawValue.Length - 2)
+                $value = $inner.
+                    Replace('\"', '"').
+                    Replace('\n', "`n").
+                    Replace('\r', "`r").
+                    Replace('\t', "`t").
+                    Replace('\\', '\')
+            }
+            elseif ($rawValue.StartsWith("'") -and $rawValue.EndsWith("'")) {
+                $value = $rawValue.Substring(1, $rawValue.Length - 2)
+            }
+        }
+
+        $entries[$key] = $value
+    }
+
+    return $entries
+}
+
+
+<#
+.SYNOPSIS
+    Reads and parses a .env file into memory without persisting contents.
+#>
+function Read-DotEnvFile {
+    param(
+        [Parameter(Mandatory)]
+        [string]$Path
+    )
+
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+        throw "Environment file not found: $Path"
+    }
+
+    $lines = Get-Content -LiteralPath $Path -ErrorAction Stop
+
+    if ($null -eq $lines) {
+        $lines = @()
+    }
+
+    return ConvertFrom-DotEnvContent -Lines @($lines) -SourceLabel $Path
+}
+
+
+<#
+.SYNOPSIS
+    Compares two parsed .env dictionaries and classifies differences.
+#>
+function Compare-DotEnvConfiguration {
+    param(
+        [Parameter(Mandatory)]
+        [System.Collections.Generic.IDictionary[string, string]]$EnvA,
+
+        [Parameter(Mandatory)]
+        [System.Collections.Generic.IDictionary[string, string]]$EnvB
+    )
+
+    $keySet = [System.Collections.Generic.HashSet[string]]::new(
+        [System.StringComparer]::Ordinal
+    )
+
+    foreach ($k in $EnvA.Keys) {
+        [void]$keySet.Add($k)
+    }
+
+    foreach ($k in $EnvB.Keys) {
+        [void]$keySet.Add($k)
+    }
+
+    $sortedKeys = [System.Collections.Generic.List[string]]::new($keySet)
+    $sortedKeys.Sort([System.StringComparer]::Ordinal)
+
+    $results = [System.Collections.Generic.List[object]]::new()
+
+    foreach ($key in $sortedKeys) {
+        $inA = $EnvA.ContainsKey($key)
+        $inB = $EnvB.ContainsKey($key)
+        $valA = if ($inA) { $EnvA[$key] } else { '' }
+        $valB = if ($inB) { $EnvB[$key] } else { '' }
+
+        $category = ''
+        $label = ''
+
+        if (-not $inA -and $inB) {
+            $category = 'MissingFromA'
+            $label = 'Missing from A'
+        }
+        elseif ($inA -and -not $inB) {
+            $category = 'MissingFromB'
+            $label = 'Missing from B'
+        }
+        else {
+            $emptyA = [string]::IsNullOrWhiteSpace($valA)
+            $emptyB = [string]::IsNullOrWhiteSpace($valB)
+
+            if ($emptyA -ne $emptyB) {
+                $category = 'EmptyVsPopulated'
+                $label = 'Empty vs populated'
+            }
+            elseif ([string]::Equals($valA, $valB, [System.StringComparison]::Ordinal)) {
+                $category = 'Identical'
+                $label = 'Identical'
+            }
+            else {
+                $category = 'Different'
+                $label = 'Different values'
+            }
+        }
+
+        $results.Add([pscustomobject]@{
+            Key           = $key
+            Category      = $category
+            CategoryLabel = $label
+            InA           = $inA
+            InB           = $inB
+            ValueA        = $valA
+            ValueB        = $valB
+        })
+    }
+
+    return @($results)
+}
+
+
+<#
+.SYNOPSIS
+    Formats a single value cell for .env comparison output with masking.
+#>
+function Format-EnvComparisonValue {
+    param(
+        [Parameter(Mandatory)]
+        [string]$Key,
+
+        [Parameter(Mandatory)]
+        [bool]$Present,
+
+        [string]$Value = '',
+
+        [string[]]$RevealList = @()
+    )
+
+    if (-not $Present) {
+        return '<missing>'
+    }
+
+    if ([string]::IsNullOrWhiteSpace($Value)) {
+        return '<empty>'
+    }
+
+    foreach ($revealKey in $RevealList) {
+        if ([string]::Equals($revealKey, $Key, [System.StringComparison]::Ordinal)) {
+            return $Value
+        }
+    }
+
+    return '********'
+}
+
+
+<#
+.SYNOPSIS
+    Truncates a string to fit within a console column width.
+#>
+function Format-TruncatedCell {
+    param(
+        [string]$Text = '',
+        [Parameter(Mandatory)]
+        [int]$Width
+    )
+
+    if ($Text.Length -le $Width) {
+        return $Text
+    }
+
+    if ($Width -le 3) {
+        return $Text.Substring(0, $Width)
+    }
+
+    return $Text.Substring(0, $Width - 3) + '...'
+}
+
+
+<#
+.SYNOPSIS
+    Displays a responsive side-by-side .env comparison report and summary.
+#>
+function Write-EnvComparisonReport {
+    param(
+        [object[]]$Comparisons = @(),
+        [Parameter(Mandatory)]
+        [string]$PathA,
+        [Parameter(Mandatory)]
+        [string]$PathB,
+        [string[]]$Filter = @('All'),
+        [string[]]$RevealList = @()
+    )
+
+    $showAll = $false
+    foreach ($entry in $Filter) {
+        if ($entry -eq 'All') {
+            $showAll = $true
+            break
+        }
+    }
+
+    $filtered = if ($showAll) {
+        @($Comparisons)
+    }
+    else {
+        @(
+            $Comparisons | Where-Object {
+                $Filter -contains $_.Category
+            }
+        )
+    }
+
+    $title = 'Environment Configuration Comparison'
+    Write-Host ''
+    Write-Host $title -ForegroundColor White
+    Write-Host ('=' * $title.Length) -ForegroundColor White
+    Write-Host 'Mode: compare (.env)' -ForegroundColor DarkGray
+    Write-Host "Environment A: $PathA" -ForegroundColor DarkGray
+    Write-Host "Environment B: $PathB" -ForegroundColor DarkGray
+    Write-Host ("Filter: " + ($Filter -join ', ')) -ForegroundColor DarkGray
+    if ($RevealList.Count -gt 0) {
+        Write-Host ("Values: masked by default (revealed keys: " + ($RevealList -join ', ') + ')') -ForegroundColor DarkGray
+    }
+    else {
+        Write-Host 'Values: masked by default' -ForegroundColor DarkGray
+    }
+
+    $consoleWidth = 100
+    try {
+        $detectedWidth = $Host.UI.RawUI.WindowSize.Width
+        if ($detectedWidth -ge 72) {
+            $consoleWidth = $detectedWidth
+        }
+    }
+    catch {
+        $consoleWidth = 100
+    }
+
+    $catWidth = 18
+    $gapCount = 3
+    $gapWidth = 2
+    $remaining = $consoleWidth - $catWidth - ($gapCount * $gapWidth) - 1
+    if ($remaining -lt 48) {
+        $remaining = 48
+    }
+    $keyWidth = [Math]::Max(18, [Math]::Floor($remaining * 0.4))
+    $valWidth = [Math]::Max(14, [Math]::Floor(($remaining - $keyWidth) / 2))
+
+    $formatString = "{0,-$catWidth}  {1,-$keyWidth}  {2,-$valWidth}  {3,-$valWidth}"
+
+    Write-Section -Name 'Comparison'
+    Write-Host ($formatString -f 'Category', 'Variable', 'Environment A', 'Environment B') -ForegroundColor White
+    Write-Host ($formatString -f ('-' * $catWidth), ('-' * $keyWidth), ('-' * $valWidth), ('-' * $valWidth)) -ForegroundColor DarkGray
+
+    if ($filtered.Count -eq 0) {
+        Write-Host 'No variables matched the selected filter.' -ForegroundColor DarkGray
+    }
+    else {
+        foreach ($row in $filtered) {
+            $displayA = Format-EnvComparisonValue -Key $row.Key -Present $row.InA -Value $row.ValueA -RevealList $RevealList
+            $displayB = Format-EnvComparisonValue -Key $row.Key -Present $row.InB -Value $row.ValueB -RevealList $RevealList
+
+            $color = switch ($row.Category) {
+                'Identical' { 'Green' }
+                'Different' { 'Yellow' }
+                'EmptyVsPopulated' { 'Yellow' }
+                default { 'Red' }
+            }
+
+            Write-Host (
+                $formatString -f
+                (Format-TruncatedCell -Text $row.CategoryLabel -Width $catWidth),
+                (Format-TruncatedCell -Text $row.Key -Width $keyWidth),
+                (Format-TruncatedCell -Text $displayA -Width $valWidth),
+                (Format-TruncatedCell -Text $displayB -Width $valWidth)
+            ) -ForegroundColor $color
+        }
+    }
+
+    $missingFromACount = @($Comparisons | Where-Object { $_.Category -eq 'MissingFromA' }).Count
+    $missingFromBCount = @($Comparisons | Where-Object { $_.Category -eq 'MissingFromB' }).Count
+    $differentCount = @($Comparisons | Where-Object { $_.Category -eq 'Different' }).Count
+    $emptyVsPopulatedCount = @($Comparisons | Where-Object { $_.Category -eq 'EmptyVsPopulated' }).Count
+    $identicalCount = @($Comparisons | Where-Object { $_.Category -eq 'Identical' }).Count
+    $driftCount = $Comparisons.Count - $identicalCount
+
+    Write-Section -Name 'Summary'
+    Write-Host "$($Comparisons.Count) total variables" -ForegroundColor White
+    Write-Host "$missingFromACount missing from A" -ForegroundColor $(if ($missingFromACount -gt 0) { 'Red' } else { 'Green' })
+    Write-Host "$missingFromBCount missing from B" -ForegroundColor $(if ($missingFromBCount -gt 0) { 'Red' } else { 'Green' })
+    Write-Host "$differentCount different values" -ForegroundColor $(if ($differentCount -gt 0) { 'Yellow' } else { 'Green' })
+    Write-Host "$emptyVsPopulatedCount empty vs populated" -ForegroundColor $(if ($emptyVsPopulatedCount -gt 0) { 'Yellow' } else { 'Green' })
+    Write-Host "$identicalCount identical" -ForegroundColor Green
+
+    if (-not $showAll) {
+        Write-Host "$($filtered.Count) shown (filtered)" -ForegroundColor DarkGray
+    }
+
+    return $driftCount
+}
+
+
+# ============================================================================
 # Entry point
 # ============================================================================
 
 try {
+    $hasCompareA = -not [string]::IsNullOrWhiteSpace($CompareEnvA)
+    $hasCompareB = -not [string]::IsNullOrWhiteSpace($CompareEnvB)
+
+    if ($hasCompareA -or $hasCompareB) {
+        if (-not ($hasCompareA -and $hasCompareB)) {
+            throw 'Both -CompareEnvA and -CompareEnvB must be specified to compare environment configurations.'
+        }
+
+        if ($Bootstrap) {
+            Write-Warning '-Bootstrap has no effect in .env comparison mode.'
+        }
+
+        $envA = Read-DotEnvFile -Path $CompareEnvA
+        $envB = Read-DotEnvFile -Path $CompareEnvB
+        $comparisons = @(Compare-DotEnvConfiguration -EnvA $envA -EnvB $envB)
+        $driftCount = Write-EnvComparisonReport `
+            -Comparisons $comparisons `
+            -PathA $CompareEnvA `
+            -PathB $CompareEnvB `
+            -Filter $CompareFilter `
+            -RevealList $RevealKeys
+
+        if ($driftCount -gt 0) {
+            exit 1
+        }
+
+        exit 0
+    }
+
     if ($Yes -and -not $Bootstrap) {
         Write-Warning '-Yes has no effect without -Bootstrap.'
     }
