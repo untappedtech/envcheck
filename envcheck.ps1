@@ -2380,13 +2380,18 @@ function ConvertFrom-DotEnvContent {
             continue
         }
 
+        if ($lineNumber -eq 1 -and $line.Length -gt 0 -and $line[0] -eq [char]0xFEFF) {
+            $line = $line.Substring(1)
+        }
+
+        $line = $line.TrimEnd("`r")
         $trimmed = $line.Trim()
 
         if ($trimmed.Length -eq 0 -or $trimmed.StartsWith('#')) {
             continue
         }
 
-        $work = $trimmed -replace '^export\s+', ''
+        $work = $trimmed -creplace '^export\s+', ''
         $separatorIndex = $work.IndexOf('=')
 
         if ($separatorIndex -lt 1) {
@@ -2395,26 +2400,80 @@ function ConvertFrom-DotEnvContent {
 
         $key = $work.Substring(0, $separatorIndex).Trim()
 
-        if ([string]::IsNullOrWhiteSpace($key)) {
+        if ($key -cnotmatch '^[A-Za-z_][A-Za-z0-9_]*$') {
             throw "Invalid .env syntax in '$SourceLabel' on line $lineNumber."
         }
 
         $rawValue = $work.Substring($separatorIndex + 1).Trim()
         $value = $rawValue
 
-        if ($rawValue.Length -ge 2) {
-            if ($rawValue.StartsWith('"') -and $rawValue.EndsWith('"')) {
-                $inner = $rawValue.Substring(1, $rawValue.Length - 2)
-                $value = $inner.
-                    Replace('\"', '"').
-                    Replace('\n', "`n").
-                    Replace('\r', "`r").
-                    Replace('\t', "`t").
-                    Replace('\\', '\')
+        if ($rawValue.Length -gt 0 -and $rawValue[0] -eq '"') {
+            $sb = [System.Text.StringBuilder]::new()
+            $closed = $false
+            $i = 1
+
+            while ($i -lt $rawValue.Length) {
+                $ch = $rawValue[$i]
+
+                if ($ch -eq '\') {
+                    if ($i + 1 -lt $rawValue.Length) {
+                        $next = $rawValue[$i + 1]
+                        switch ($next) {
+                            '"' { [void]$sb.Append('"') }
+                            '\' { [void]$sb.Append('\') }
+                            'n' { [void]$sb.Append("`n") }
+                            'r' { [void]$sb.Append("`r") }
+                            't' { [void]$sb.Append("`t") }
+                            default {
+                                [void]$sb.Append('\')
+                                [void]$sb.Append($next)
+                            }
+                        }
+                        $i += 2
+                        continue
+                    }
+
+                    [void]$sb.Append('\')
+                    $i++
+                    continue
+                }
+
+                if ($ch -eq '"') {
+                    $closed = $true
+                    $trailing = $rawValue.Substring($i + 1).Trim()
+                    if ($trailing.Length -gt 0 -and -not $trailing.StartsWith('#')) {
+                        throw "Invalid .env syntax in '$SourceLabel' on line ${lineNumber}: unexpected characters after closing quote."
+                    }
+                    break
+                }
+
+                [void]$sb.Append($ch)
+                $i++
             }
-            elseif ($rawValue.StartsWith("'") -and $rawValue.EndsWith("'")) {
-                $value = $rawValue.Substring(1, $rawValue.Length - 2)
+
+            if (-not $closed) {
+                throw "Unterminated double-quoted value in '$SourceLabel' on line $lineNumber."
             }
+
+            $value = $sb.ToString()
+        }
+        elseif ($rawValue.Length -gt 0 -and $rawValue[0] -eq "'") {
+            $closingIndex = $rawValue.IndexOf("'", 1)
+
+            if ($closingIndex -lt 0) {
+                throw "Unterminated single-quoted value in '$SourceLabel' on line $lineNumber."
+            }
+
+            $value = $rawValue.Substring(1, $closingIndex - 1)
+            $trailing = $rawValue.Substring($closingIndex + 1).Trim()
+
+            if ($trailing.Length -gt 0 -and -not $trailing.StartsWith('#')) {
+                throw "Invalid .env syntax in '$SourceLabel' on line ${lineNumber}: unexpected characters after closing quote."
+            }
+        }
+
+        if ($entries.ContainsKey($key)) {
+            Write-Warning "Duplicate key '$key' in '$SourceLabel' on line $lineNumber; using latest value."
         }
 
         $entries[$key] = $value
@@ -2438,11 +2497,17 @@ function Read-DotEnvFile {
         throw "Environment file not found: $Path"
     }
 
-    $lines = Get-Content -LiteralPath $Path -ErrorAction Stop
+    $raw = Get-Content -LiteralPath $Path -Raw -Encoding UTF8 -ErrorAction Stop
 
-    if ($null -eq $lines) {
-        $lines = @()
+    if ([string]::IsNullOrEmpty($raw)) {
+        return ConvertFrom-DotEnvContent -Lines @() -SourceLabel $Path
     }
+
+    if ($raw[0] -eq [char]0xFEFF) {
+        $raw = $raw.Substring(1)
+    }
+
+    $lines = $raw -split "\r\n|\n|\r"
 
     return ConvertFrom-DotEnvContent -Lines @($lines) -SourceLabel $Path
 }
@@ -2549,8 +2614,12 @@ function Format-EnvComparisonValue {
         return '<missing>'
     }
 
-    if ([string]::IsNullOrWhiteSpace($Value)) {
+    if ($Value.Length -eq 0) {
         return '<empty>'
+    }
+
+    if ([string]::IsNullOrWhiteSpace($Value)) {
+        return '<whitespace>'
     }
 
     foreach ($revealKey in $RevealList) {
