@@ -1,6 +1,6 @@
 {
   "$schema": "./envcheck.schema.json",
-  "Name": "Example Development Environment",
+  "Name": "envcheck Feature Example",
   "Software": [
     {
       "Name": "Git",

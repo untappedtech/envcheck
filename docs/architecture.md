@@ -517,6 +517,8 @@ Unknown properties are rejected to catch mistakes such as:
 
 instead of silently ignoring the typo.
 
+At runtime, `envcheck.ps1` performs lightweight contract checks (unknown top-level and software properties, `SchemaVersion`, detector exclusivity, and incompatible option combinations) without requiring an external JSON Schema validation dependency. Full JSON Schema validation (including `Environment`, `Files`, and `Connectivity` property schemas) is performed by editors or external Draft 2020-12 validators.
+
 The schema uses:
 
 - `description` for portable user-facing help,

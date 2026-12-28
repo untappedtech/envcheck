@@ -113,148 +113,11 @@ $ErrorActionPreference = 'Stop'
 # ============================================================================
 
 $EmbeddedConfig = @{
-    Name         = 'PIP Development Environment'
-
-    Software     = @(
-        @{
-            Name      = 'VS Code'
-            PackageId = 'Microsoft.VisualStudioCode'
-            Required  = $true
-        },
-
-
-        # --------------------------------------------------------------------
-        # Development tools / runtimes
-        # --------------------------------------------------------------------
-
-        @{
-            Name             = 'WSL 2'
-            Command          = 'wsl'
-            VersionArguments = @('--status')
-            VersionPattern   = 'Default Version:\s*(?<version>\d+)'
-            Version          = '2'
-            Required         = $true
-        },
-
-#        @{
-#            Name     = 'Docker'
-#            Command  = 'docker'
-#            Required = $true
-#            WingetId = 'Docker.DockerDesktop'
-#        },
-
-        @{
-            Name     = 'Git'
-            Command  = 'git'
-            Required = $true
-            WingetId = 'Git.Git'
-        },
-
-        @{
-            Name     = 'Node.js'
-            Command  = 'node'
-            Version  = '18.20.8'
-            Required = $true
-            WingetId = 'OpenJS.NodeJS.18'
-            Source   = 'winget'
-        },
-
-        # @{
-        #     Name      = 'Docker'
-        #     Command   = 'docker'
-        #     Required  = $true
-        #     PackageId = 'Docker.DockerDesktop'
-        # },
-
-        @{
-            Name     = 'jq'
-            Command  = 'jq'
-            Required = $false
-            WingetId = 'jqlang.jq'
-        },
-
-
-
-        # --------------------------------------------------------------------
-        # Services
-        # --------------------------------------------------------------------
-
-        @{
-            Name          = 'MySQL'
-            Service       = 'wampmysqld64'
-            Version       = '8.0.x'
-            Required      = $true
-            MustBeRunning = $true
-        }
-
-    )
-
-
-    # ------------------------------------------------------------------------
-    # Environment variables
-    #
-    # V0.1 checks the environment visible to the current PowerShell process.
-    #
-    # Secret = $true means envcheck reports whether the value exists but
-    # never displays the value itself.
-    # ------------------------------------------------------------------------
-
-    Environment  = @(
-        # Enable these once we know exactly which variables the development
-        # environment requires.
-        #
-        # @{
-        #     Name     = 'APP_ENV'
-        #     Required = $true
-        #     Secret   = $false
-        # },
-        #
-        # @{
-        #     Name     = 'WEB_API_TOKEN'
-        #     Required = $true
-        #     Secret   = $false
-        # }
-    )
-
-
-    # ------------------------------------------------------------------------
-    # Required files
-    #
-    # Paths are currently resolved relative to the directory from which
-    # envcheck is executed.
-    # ------------------------------------------------------------------------
-
-    Files        = @(
-        # I would leave these disabled until we're running envcheck from the
-        # actual application repository. Otherwise they describe assumptions
-        # we're not ready to make.
-        #
-        # @{
-        #     Name     = '.env'
-        #     Path     = '.env'
-        #     Required = $true
-        # },
-    )
-
-
-    # ------------------------------------------------------------------------
-    # Network connectivity
-    #
-    # V0.1 connectivity checks establish whether a TCP connection can be made.
-    # They do not perform protocol-level or authentication checks.
-    # ------------------------------------------------------------------------
-
-    Connectivity = @(
-        # Example once we know the actual requirement:
-        #
-        # @{
-        #     Name      = 'Local MySQL'
-        #     Host      = 'localhost'
-        #     Port      = 3306
-        #     TimeoutMs = 3000
-        #     Required  = $true
-        # }
-    )
+    Name         = 'Development Environment'
+    Software     = @()
+    Environment  = @()
+    Files        = @()
+    Connectivity = @()
 }
 
 
@@ -263,6 +126,7 @@ $EmbeddedConfig = @{
 # ============================================================================
 
 $script:Results = [System.Collections.Generic.List[object]]::new()
+$script:DefaultWingetSource = 'winget'
 
 
 # ============================================================================
@@ -322,6 +186,49 @@ function Get-ConfigValue {
 
 <#
 .SYNOPSIS
+    Returns the property names present on a hashtable or PSCustomObject.
+#>
+function Get-ConfigPropertyNames {
+    param(
+        [Parameter(Mandatory)]
+        [object]$Object
+    )
+
+    if ($Object -is [System.Collections.IDictionary]) {
+        return @($Object.Keys | ForEach-Object { [string]$_ })
+    }
+
+    return @($Object.PSObject.Properties | ForEach-Object { $_.Name })
+}
+
+
+<#
+.SYNOPSIS
+    Determines whether a configuration object explicitly defines a property.
+#>
+function Test-HasConfigProperty {
+    param(
+        [Parameter(Mandatory)]
+        [object]$Object,
+
+        [Parameter(Mandatory)]
+        [string]$Name
+    )
+
+    if ($null -eq $Object) {
+        return $false
+    }
+
+    if ($Object -is [System.Collections.IDictionary]) {
+        return $Object.Contains($Name)
+    }
+
+    return ($null -ne $Object.PSObject.Properties[$Name])
+}
+
+
+<#
+.SYNOPSIS
     Writes a formatted section heading to the console.
 
 .DESCRIPTION
@@ -371,8 +278,6 @@ function Add-CheckResult {
 
         [string]$PackageId = '',
 
-        [string]$WingetSource = 'winget',
-
         [string]$ExpectedVersion = '',
 
         [string]$FailureKind = ''
@@ -385,7 +290,6 @@ function Add-CheckResult {
         Message         = $Message
         Required        = $Required
         PackageId       = $PackageId
-        WingetSource    = $WingetSource
         ExpectedVersion = $ExpectedVersion
         FailureKind     = $FailureKind
     }
@@ -455,10 +359,63 @@ function Get-EnvCheckConfig {
             -LiteralPath $configPath `
             -Raw
 
-        return $json | ConvertFrom-Json
+        $configObject = $json | ConvertFrom-Json
     }
     catch {
         throw "Could not load configuration '$configPath': $($_.Exception.Message)"
+    }
+
+    Test-EnvCheckConfiguration -Configuration $configObject
+
+    return $configObject
+}
+
+
+<#
+.SYNOPSIS
+    Performs lightweight runtime validation of top-level configuration shape.
+
+.DESCRIPTION
+    Checks required properties, allowed top-level keys, and SchemaVersion
+    against envcheck.schema.json without requiring an external JSON Schema
+    validator dependency.
+#>
+function Test-EnvCheckConfiguration {
+    param(
+        [Parameter(Mandatory)]
+        [object]$Configuration
+    )
+
+    $allowedKeys = @(
+        '$schema'
+        'Name'
+        'SchemaVersion'
+        'Software'
+        'Environment'
+        'Files'
+        'Connectivity'
+    )
+
+    foreach ($propName in (Get-ConfigPropertyNames -Object $Configuration)) {
+        if ($allowedKeys -notcontains $propName) {
+            throw "Unsupported top-level configuration property '$propName'."
+        }
+    }
+
+    $name = Get-ConfigValue -Object $Configuration -Name 'Name' -Default ''
+    if ([string]::IsNullOrWhiteSpace([string]$name)) {
+        throw "Configuration property 'Name' is required and must be a non-empty string."
+    }
+
+    if (-not (Test-HasConfigProperty -Object $Configuration -Name 'Software')) {
+        throw "Configuration property 'Software' is required."
+    }
+
+    if (Test-HasConfigProperty -Object $Configuration -Name 'SchemaVersion') {
+        $schemaVersion = Get-ConfigValue -Object $Configuration -Name 'SchemaVersion'
+        if ($schemaVersion -ne 1) {
+            throw "Unsupported SchemaVersion '$schemaVersion'. Expected 1."
+        }
     }
 }
 
@@ -826,25 +783,6 @@ function Resolve-SoftwareExecutable {
         [object]$Software
     )
 
-    $commandName = Get-ConfigValue `
-        -Object $Software `
-        -Name 'Command' `
-        -Default ''
-
-    $serviceName = Get-ConfigValue `
-        -Object $Software `
-        -Name 'Service' `
-        -Default ''
-
-    $hasCommand = (
-        $null -ne $commandName -and
-        $commandName.Length -gt 0
-    )
-
-    $hasService = (
-        $null -ne $serviceName -and
-        $serviceName.Length -gt 0
-    )
     $detection = Get-SoftwareDetectionStrategy `
         -Software $Software
 
@@ -870,29 +808,12 @@ function Resolve-SoftwareExecutable {
         }
     }
 
-    if ($hasCommand -and $hasService) {
-        return [pscustomobject]@{
-            Success     = $false
-            Executable  = ''
-            Strategy    = ''
-            Service     = $null
-            FailureKind = 'Configuration'
-            Message     = 'Specify either Command or Service, not both.'
-        }
-    }
+    if ($detection.Strategy -eq 'Command') {
+        $commandName = Get-ConfigValue `
+            -Object $Software `
+            -Name 'Command' `
+            -Default ''
 
-    if (-not $hasCommand -and -not $hasService) {
-        return [pscustomobject]@{
-            Success     = $false
-            Executable  = ''
-            Strategy    = ''
-            Service     = $null
-            FailureKind = 'Configuration'
-            Message     = 'Specify either Command or Service.'
-        }
-    }
-
-    if ($hasCommand) {
         $resolvedCommand = Get-Command `
             -Name $commandName `
             -ErrorAction SilentlyContinue
@@ -927,6 +848,62 @@ function Resolve-SoftwareExecutable {
             Message     = ''
         }
     }
+
+    if ($detection.Strategy -eq 'Path') {
+        $configuredPath = Get-ConfigValue `
+            -Object $Software `
+            -Name 'Path' `
+            -Default ''
+
+        if ([string]::IsNullOrWhiteSpace($configuredPath)) {
+            return [pscustomobject]@{
+                Success     = $false
+                Executable  = ''
+                Strategy    = 'Path'
+                Service     = $null
+                FailureKind = 'Configuration'
+                Message     = 'Configured Path is empty.'
+            }
+        }
+
+        if (-not (Test-Path -LiteralPath $configuredPath)) {
+            return [pscustomobject]@{
+                Success     = $false
+                Executable  = $configuredPath
+                Strategy    = 'Path'
+                Service     = $null
+                FailureKind = 'Missing'
+                Message     = "Executable path was not found: $configuredPath"
+            }
+        }
+
+        if (-not (Test-Path -LiteralPath $configuredPath -PathType Leaf)) {
+            return [pscustomobject]@{
+                Success     = $false
+                Executable  = $configuredPath
+                Strategy    = 'Path'
+                Service     = $null
+                FailureKind = 'Configuration'
+                Message     = "Configured Path is not a file: $configuredPath"
+            }
+        }
+
+        $resolvedPath = (Get-Item -LiteralPath $configuredPath -ErrorAction Stop).FullName
+
+        return [pscustomobject]@{
+            Success     = $true
+            Executable  = $resolvedPath
+            Strategy    = 'Path'
+            Service     = $null
+            FailureKind = ''
+            Message     = ''
+        }
+    }
+
+    $serviceName = Get-ConfigValue `
+        -Object $Software `
+        -Name 'Service' `
+        -Default ''
 
     $serviceResult = Get-ServiceExecutablePath `
         -ServiceName $serviceName
@@ -1050,6 +1027,11 @@ function Get-SoftwareDetectionStrategy {
         -Name 'Service' `
         -Default ''
 
+    $path = Get-ConfigValue `
+        -Object $Software `
+        -Name 'Path' `
+        -Default ''
+
     $packageId = Get-ConfigValue `
         -Object $Software `
         -Name 'PackageId' `
@@ -1063,6 +1045,10 @@ function Get-SoftwareDetectionStrategy {
 
     if ($null -ne $service -and $service.Length -gt 0) {
         $strategies.Add('Service')
+    }
+
+    if ($null -ne $path -and $path.Length -gt 0) {
+        $strategies.Add('Path')
     }
 
     if ($strategies.Count -gt 1) {
@@ -1094,7 +1080,136 @@ function Get-SoftwareDetectionStrategy {
     return [pscustomobject]@{
         Success  = $false
         Strategy = ''
-        Message  = 'Specify Command, Service, or PackageId.'
+        Message  = 'Specify Command, Service, Path, or PackageId.'
+    }
+}
+
+
+<#
+.SYNOPSIS
+    Validates a single software requirement against the configuration contract.
+#>
+function Test-SoftwareRequirementConfig {
+    param(
+        [Parameter(Mandatory)]
+        [object]$Software
+    )
+
+    $allowedProperties = @(
+        'Name'
+        'Command'
+        'Service'
+        'Path'
+        'Version'
+        'VersionArguments'
+        'VersionPattern'
+        'Required'
+        'MustBeRunning'
+        'PackageId'
+    )
+
+    foreach ($propName in (Get-ConfigPropertyNames -Object $Software)) {
+        if ($allowedProperties -notcontains $propName) {
+            return [pscustomobject]@{
+                Success  = $false
+                Strategy = ''
+                Message  = "Unsupported software property: $propName."
+            }
+        }
+    }
+
+    $name = Get-ConfigValue -Object $Software -Name 'Name' -Default ''
+    if ([string]::IsNullOrWhiteSpace([string]$name)) {
+        return [pscustomobject]@{
+            Success  = $false
+            Strategy = ''
+            Message  = 'Software requirement Name is required.'
+        }
+    }
+
+    $detection = Get-SoftwareDetectionStrategy -Software $Software
+    if (-not $detection.Success) {
+        return [pscustomobject]@{
+            Success  = $false
+            Strategy = ''
+            Message  = $detection.Message
+        }
+    }
+
+    if (
+        (Test-HasConfigProperty -Object $Software -Name 'MustBeRunning') -and
+        $detection.Strategy -ne 'Service'
+    ) {
+        return [pscustomobject]@{
+            Success  = $false
+            Strategy = $detection.Strategy
+            Message  = 'MustBeRunning is only valid when Service is configured.'
+        }
+    }
+
+    $hasVersion = Test-HasConfigProperty -Object $Software -Name 'Version'
+    if ($hasVersion) {
+        $version = [string](Get-ConfigValue -Object $Software -Name 'Version' -Default '')
+        if ($version -notmatch '^\d+(?:\.\d+)*(?:\.x)?$') {
+            return [pscustomobject]@{
+                Success  = $false
+                Strategy = $detection.Strategy
+                Message  = "Invalid Version format '$version'. Expected numeric version or trailing '.x' wildcard."
+            }
+        }
+    }
+
+    $hasVersionPattern = Test-HasConfigProperty -Object $Software -Name 'VersionPattern'
+    if ($hasVersionPattern) {
+        if (-not $hasVersion) {
+            return [pscustomobject]@{
+                Success  = $false
+                Strategy = $detection.Strategy
+                Message  = 'VersionPattern requires Version to be configured.'
+            }
+        }
+
+        if ($detection.Strategy -eq 'Package') {
+            return [pscustomobject]@{
+                Success  = $false
+                Strategy = $detection.Strategy
+                Message  = 'VersionPattern is not supported for PackageId-only detection.'
+            }
+        }
+
+        $versionPattern = [string](Get-ConfigValue -Object $Software -Name 'VersionPattern' -Default '')
+        if ($versionPattern -notmatch '\(\?<version>') {
+            return [pscustomobject]@{
+                Success  = $false
+                Strategy = $detection.Strategy
+                Message  = "VersionPattern must contain a named capture group '(?<version>...)'."
+            }
+        }
+    }
+
+    if (Test-HasConfigProperty -Object $Software -Name 'VersionArguments') {
+        if ($detection.Strategy -eq 'Package') {
+            return [pscustomobject]@{
+                Success  = $false
+                Strategy = $detection.Strategy
+                Message  = 'VersionArguments is not supported for PackageId-only detection.'
+            }
+        }
+
+        $versionArgs = @(Get-ConfigValue -Object $Software -Name 'VersionArguments' -Default @())
+        if ($versionArgs.Count -lt 1) {
+            return [pscustomobject]@{
+                Success  = $false
+                Strategy = $detection.Strategy
+                Message  = 'VersionArguments must contain at least one argument.'
+            }
+        }
+    }
+
+    return [pscustomobject]@{
+        Success  = $true
+        Strategy = $detection.Strategy
+        Message  = ''
     }
 }
 
@@ -1142,9 +1257,7 @@ function Get-WingetCommand {
 function Get-InstalledWingetPackage {
     param(
         [Parameter(Mandatory)]
-        [string]$PackageId,
-
-        [string]$Source = 'winget'
+        [string]$PackageId
     )
 
     $winget = Get-WingetCommand
@@ -1165,14 +1278,9 @@ function Get-InstalledWingetPackage {
         '--id'
         $PackageId
         '--exact'
+        '--source'
+        $script:DefaultWingetSource
     )
-
-    if ($null -ne $Source -and $Source.Length -gt 0) {
-        $arguments += @(
-            '--source'
-            $Source
-        )
-    }
 
     $output = ( & $winget.Source @arguments 2>&1 | Out-String ).Trim()
 
@@ -1263,11 +1371,6 @@ function Test-PackageRequirement {
         -Name 'Version' `
         -Default ''
 
-    $source = Get-ConfigValue `
-        -Object $Software `
-        -Name 'WingetSource' `
-        -Default 'winget'
-
     $failureStatus = if ($Required) {
         'FAIL'
     }
@@ -1280,8 +1383,7 @@ function Test-PackageRequirement {
     # ------------------------------------------------------------------------
 
     $package = Get-InstalledWingetPackage `
-        -PackageId $packageId `
-        -Source $source
+        -PackageId $packageId
 
     if (-not $package.Success) {
         Add-CheckResult `
@@ -1291,7 +1393,6 @@ function Test-PackageRequirement {
             -Message $package.Message `
             -Required $Required `
             -PackageId $packageId `
-            -WingetSource $source `
             -ExpectedVersion $expectedVersion `
             -FailureKind $package.FailureKind
 
@@ -1310,7 +1411,6 @@ function Test-PackageRequirement {
             -Message $package.Message `
             -Required $Required `
             -PackageId $packageId `
-            -WingetSource $source `
             -ExpectedVersion $expectedVersion `
             -FailureKind 'Missing'
 
@@ -1346,8 +1446,7 @@ function Test-PackageRequirement {
             -Name $Name `
             -Message $message `
             -Required $Required `
-            -PackageId $packageId `
-            -WingetSource $source
+            -PackageId $packageId
 
         return
     }
@@ -1364,7 +1463,6 @@ function Test-PackageRequirement {
             -Message "Installed, but the package version could not be determined. Expected $expectedVersion." `
             -Required $Required `
             -PackageId $packageId `
-            -WingetSource $source `
             -ExpectedVersion $expectedVersion `
             -FailureKind 'VersionDetection'
 
@@ -1393,7 +1491,6 @@ function Test-PackageRequirement {
             -Message "Expected $expectedVersion; found $($package.Version)." `
             -Required $Required `
             -PackageId $packageId `
-            -WingetSource $source `
             -ExpectedVersion $expectedVersion `
             -FailureKind 'VersionMismatch'
 
@@ -1411,7 +1508,6 @@ function Test-PackageRequirement {
         -Message "$($package.Version) installed (expected $expectedVersion)" `
         -Required $Required `
         -PackageId $packageId `
-        -WingetSource $source `
         -ExpectedVersion $expectedVersion
 }
 
@@ -1441,6 +1537,10 @@ function Test-SoftwareRequirements {
     param(
         [object[]]$Software = @()
     )
+
+    if ($Software.Count -eq 0) {
+        return
+    }
 
     Write-Section -Name 'Software'
 
@@ -1477,11 +1577,6 @@ function Test-SoftwareRequirements {
             -Name 'PackageId' `
             -Default ''
 
-        $wingetSource = Get-ConfigValue `
-            -Object $item `
-            -Name 'WingetSource' `
-            -Default 'winget'
-
         $failureStatus = if ($required) {
             'FAIL'
         }
@@ -1490,18 +1585,18 @@ function Test-SoftwareRequirements {
         }
 
         # --------------------------------------------------------------------
-        # Determine the configured detection strategy
+        # Validate configuration contract and detection strategy
         # --------------------------------------------------------------------
 
-        $detection = Get-SoftwareDetectionStrategy `
+        $configCheck = Test-SoftwareRequirementConfig `
             -Software $item
 
-        if (-not $detection.Success) {
+        if (-not $configCheck.Success) {
             Add-CheckResult `
                 -Status $failureStatus `
                 -Category 'Software' `
                 -Name $name `
-                -Message $detection.Message `
+                -Message $configCheck.Message `
                 -Required $required `
                 -FailureKind 'Configuration'
 
@@ -1512,7 +1607,7 @@ function Test-SoftwareRequirements {
         # Package-only requirements have their own detection path
         # --------------------------------------------------------------------
 
-        if ($detection.Strategy -eq 'Package') {
+        if ($configCheck.Strategy -eq 'Package') {
             Test-PackageRequirement `
                 -Software $item `
                 -Name $name `
@@ -1522,7 +1617,7 @@ function Test-SoftwareRequirements {
         }
 
         # --------------------------------------------------------------------
-        # Locate Command- or Service-backed software
+        # Locate Command-, Service-, or Path-backed software
         # --------------------------------------------------------------------
 
         $discovery = Resolve-SoftwareExecutable `
@@ -1547,7 +1642,7 @@ function Test-SoftwareRequirements {
             # ----------------------------------------------------------------
 
             $hasWingetRemediation = (
-                $detection.Strategy -eq 'Command' -and
+                $configCheck.Strategy -eq 'Command' -and
                 $null -ne $packageId -and
                 $packageId.Length -gt 0
             )
@@ -1557,8 +1652,7 @@ function Test-SoftwareRequirements {
                 $hasWingetRemediation
             ) {
                 $package = Get-InstalledWingetPackage `
-                    -PackageId $packageId `
-                    -Source $wingetSource
+                    -PackageId $packageId
 
                 if (
                     $package.Success -and
@@ -1591,7 +1685,6 @@ function Test-SoftwareRequirements {
                         -Message $message `
                         -Required $required `
                         -PackageId '' `
-                        -WingetSource $wingetSource `
                         -ExpectedVersion $expectedVersion `
                         -FailureKind 'BrokenInstallation'
 
@@ -1613,9 +1706,54 @@ function Test-SoftwareRequirements {
                 -Message $discovery.Message `
                 -Required $required `
                 -PackageId $packageId `
-                -WingetSource $wingetSource `
                 -ExpectedVersion $expectedVersion `
                 -FailureKind $discovery.FailureKind
+
+            continue
+        }
+
+        # --------------------------------------------------------------------
+        # Separate presence detection from version validation
+        # --------------------------------------------------------------------
+
+        $hasExpectedVersion = (
+            $null -ne $expectedVersion -and
+            $expectedVersion.Length -gt 0
+        )
+
+        if (-not $hasExpectedVersion) {
+            $serviceState = Test-RequiredServiceState `
+                -Software $item `
+                -DiscoveryResult $discovery
+
+            if (-not $serviceState.Success) {
+                Add-CheckResult `
+                    -Status $failureStatus `
+                    -Category 'Software' `
+                    -Name $name `
+                    -Message $serviceState.Message `
+                    -Required $required `
+                    -PackageId $packageId `
+                    -FailureKind 'ServiceState'
+
+                continue
+            }
+
+            $message = "Found ($($discovery.Executable))"
+            if (
+                $serviceState.Applicable -and
+                $serviceState.Message.Length -gt 0
+            ) {
+                $message += "; $($serviceState.Message)"
+            }
+
+            Add-CheckResult `
+                -Status 'PASS' `
+                -Category 'Software' `
+                -Name $name `
+                -Message $message `
+                -Required $required `
+                -PackageId $packageId
 
             continue
         }
@@ -1637,7 +1775,6 @@ function Test-SoftwareRequirements {
                 -Message "Found, but version could not be detected: $($versionResult.Output)" `
                 -Required $required `
                 -PackageId $packageId `
-                -WingetSource $wingetSource `
                 -ExpectedVersion $expectedVersion `
                 -FailureKind 'VersionDetection'
 
@@ -1646,41 +1783,24 @@ function Test-SoftwareRequirements {
 
         # --------------------------------------------------------------------
         # Compare the installed version against the configured requirement
-        #
-        # Version constraints may be exact:
-        #
-        #   18.20.8
-        #
-        # or use trailing wildcards:
-        #
-        #   18.x
-        #   8.4.x
         # --------------------------------------------------------------------
 
-        $hasExpectedVersion = (
-            $null -ne $expectedVersion -and
-            $expectedVersion.Length -gt 0
-        )
+        $versionMatches = Test-VersionMatch `
+            -Actual $versionResult.Version `
+            -Expected $expectedVersion
 
-        if ($hasExpectedVersion) {
-            $versionMatches = Test-VersionMatch `
-                -Actual $versionResult.Version `
-                -Expected $expectedVersion
+        if (-not $versionMatches) {
+            Add-CheckResult `
+                -Status $failureStatus `
+                -Category 'Software' `
+                -Name $name `
+                -Message "Expected $expectedVersion; found $($versionResult.Version)." `
+                -Required $required `
+                -PackageId $packageId `
+                -ExpectedVersion $expectedVersion `
+                -FailureKind 'VersionMismatch'
 
-            if (-not $versionMatches) {
-                Add-CheckResult `
-                    -Status $failureStatus `
-                    -Category 'Software' `
-                    -Name $name `
-                    -Message "Expected $expectedVersion; found $($versionResult.Version)." `
-                    -Required $required `
-                    -PackageId $packageId `
-                    -WingetSource $wingetSource `
-                    -ExpectedVersion $expectedVersion `
-                    -FailureKind 'VersionMismatch'
-
-                continue
-            }
+            continue
         }
 
         # --------------------------------------------------------------------
@@ -1705,7 +1825,6 @@ function Test-SoftwareRequirements {
                 -Message $message `
                 -Required $required `
                 -PackageId $packageId `
-                -WingetSource $wingetSource `
                 -ExpectedVersion $expectedVersion `
                 -FailureKind 'ServiceState'
 
@@ -1716,12 +1835,7 @@ function Test-SoftwareRequirements {
         # Requirement satisfied
         # --------------------------------------------------------------------
 
-        if ($hasExpectedVersion) {
-            $message = "$($versionResult.Version) (expected $expectedVersion)"
-        }
-        else {
-            $message = $versionResult.Version
-        }
+        $message = "$($versionResult.Version) (expected $expectedVersion)"
 
         if (
             $serviceState.Applicable -and
@@ -1737,7 +1851,6 @@ function Test-SoftwareRequirements {
             -Message $message `
             -Required $required `
             -PackageId $packageId `
-            -WingetSource $wingetSource `
             -ExpectedVersion $expectedVersion
     }
 }
@@ -2152,17 +2265,9 @@ function Install-WingetPackage {
         '--id'
         $Result.PackageId
         '--exact'
+        '--source'
+        $script:DefaultWingetSource
     )
-
-    if (
-        $null -ne $Result.WingetSource -and
-        $Result.WingetSource.Length -gt 0
-    ) {
-        $arguments += @(
-            '--source'
-            $Result.WingetSource
-        )
-    }
 
     # -Yes authorizes unattended installation and automatic acceptance of
     # Winget source and package agreements. Without -Yes, Winget and the
@@ -2854,6 +2959,19 @@ try {
         -Object $configuration `
         -Name 'Connectivity' `
         -Default @()
+
+    $totalRequirements = (
+        @($software).Count +
+        @($environment).Count +
+        @($files).Count +
+        @($connectivity).Count
+    )
+
+    if ($totalRequirements -eq 0) {
+        Write-Host ''
+        Write-Host 'No requirements are configured. Create .\envcheck.json (see envcheck.example.json) or specify -Config <path>.' `
+            -ForegroundColor DarkGray
+    }
 
     Test-SoftwareRequirements -Software @($software)
     Test-EnvironmentRequirements -Environment @($environment)
