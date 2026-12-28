@@ -533,7 +533,7 @@ Unknown properties are rejected to catch mistakes such as:
 
 instead of silently ignoring the typo.
 
-At runtime, `envcheck.ps1` performs lightweight contract checks (unknown top-level and software properties, `SchemaVersion`, detector exclusivity, and incompatible option combinations) without requiring an external JSON Schema validation dependency. Full JSON Schema validation (including `Environment`, `Files`, and `Connectivity` property schemas) is performed by editors or external Draft 2020-12 validators.
+At runtime, `EnvCheck` validates all supported root, `Software`, `Environment`, `Files`, and `Connectivity` properties against `envcheck.schema.json` using dependency-free PowerShell 5.1-compatible helpers (`Get-EnvCheckConfigurationErrors` and per-section helpers). `Test-EnvCheckConfiguration` returns all independently detectable errors with deterministic zero-based locations (`IsValid`, `Errors`), and `Invoke-EnvCheck` enforces the same validation via `Assert-EnvCheckConfiguration` before any checks or bootstrap run (CLI exit code `2`). No external JSON Schema validator dependency is used.
 
 The schema uses:
 

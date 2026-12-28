@@ -73,6 +73,8 @@ Invoke-EnvCheck -Config .\envcheck.json
 Compare-EnvCheckEnvironment -EnvA .\.env.dev -EnvB .\.env.prod
 ```
 
+`Test-EnvCheckConfiguration` validates all supported root, `Software`, `Environment`, `Files`, and `Connectivity` properties against `envcheck.schema.json` and returns `{ IsValid, Errors }` with deterministic zero-based locations (for example `Software[2].Version: invalid version format.`). `Invoke-EnvCheck` enforces the same validation before running any checks or bootstrap; invalid configuration fails with CLI exit code `2`.
+
 `.\envcheck.ps1` is retained as a thin backward-compatible CLI wrapper that imports `EnvCheck\EnvCheck.psd1`, dispatches to the module, and owns process exit codes (`0`, `1`, `2`).
 
 External JSON configuration is the recommended way to use envcheck. Embedded PowerShell configuration exists primarily as a fallback and for development or testing.

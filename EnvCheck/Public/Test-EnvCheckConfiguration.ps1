@@ -3,8 +3,9 @@
     Validates an envcheck JSON configuration file without executing checks.
 
 .DESCRIPTION
-    Performs lightweight runtime validation of an envcheck JSON configuration
-    file using the existing configuration contract checks.
+    Performs complete runtime validation of an envcheck JSON configuration
+    file against the envcheck.schema.json contract and collects all
+    independent errors with deterministic zero-based locations.
 
     Returns an object containing IsValid and Errors, and does not perform
     environment checks, bootstrap, or call exit.
@@ -42,31 +43,10 @@ function Test-EnvCheckConfiguration {
         }
     }
 
-    try {
-        Assert-EnvCheckConfiguration -Configuration $configObject
-    }
-    catch {
-        $errors.Add($_.Exception.Message)
-        return [pscustomobject]@{
-            IsValid = $false
-            Errors  = @($errors.ToArray())
-        }
-    }
-
-    $software = Get-ConfigValue `
-        -Object $configObject `
-        -Name 'Software' `
-        -Default @()
-
-    foreach ($item in @($software)) {
-        $check = Test-SoftwareRequirementConfig -Software $item
-        if (-not $check.Success) {
-            $errors.Add($check.Message)
-        }
-    }
+    $validationErrors = @(Get-EnvCheckConfigurationErrors -Configuration $configObject)
 
     return [pscustomobject]@{
-        IsValid = ($errors.Count -eq 0)
-        Errors  = @($errors.ToArray())
+        IsValid = ($validationErrors.Count -eq 0)
+        Errors  = @($validationErrors)
     }
 }
