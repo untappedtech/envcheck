@@ -402,8 +402,12 @@ function Test-EnvCheckConfiguration {
         }
     }
 
-    $name = Get-ConfigValue -Object $Configuration -Name 'Name' -Default ''
-    if ([string]::IsNullOrWhiteSpace([string]$name)) {
+    if (-not (Test-HasConfigProperty -Object $Configuration -Name 'Name')) {
+        throw "Configuration property 'Name' is required and must be a non-empty string."
+    }
+
+    $name = Get-ConfigValue -Object $Configuration -Name 'Name'
+    if ($name -isnot [string] -or [string]::IsNullOrWhiteSpace($name)) {
         throw "Configuration property 'Name' is required and must be a non-empty string."
     }
 
@@ -411,10 +415,36 @@ function Test-EnvCheckConfiguration {
         throw "Configuration property 'Software' is required."
     }
 
+    $softwareProp = $null
+    if ($Configuration -is [System.Collections.IDictionary]) {
+        $softwareProp = $Configuration['Software']
+    }
+    else {
+        $softwareProp = $Configuration.PSObject.Properties['Software'].Value
+    }
+    if ($softwareProp -isnot [System.Array]) {
+        throw "Configuration property 'Software' must be an array."
+    }
+
+    foreach ($arrayProp in @('Environment', 'Files', 'Connectivity')) {
+        if (Test-HasConfigProperty -Object $Configuration -Name $arrayProp) {
+            $arrayValue = $null
+            if ($Configuration -is [System.Collections.IDictionary]) {
+                $arrayValue = $Configuration[$arrayProp]
+            }
+            else {
+                $arrayValue = $Configuration.PSObject.Properties[$arrayProp].Value
+            }
+            if ($arrayValue -isnot [System.Array]) {
+                throw "Configuration property '$arrayProp' must be an array."
+            }
+        }
+    }
+
     if (Test-HasConfigProperty -Object $Configuration -Name 'SchemaVersion') {
         $schemaVersion = Get-ConfigValue -Object $Configuration -Name 'SchemaVersion'
-        if ($schemaVersion -ne 1) {
-            throw "Unsupported SchemaVersion '$schemaVersion'. Expected 1."
+        if (($schemaVersion -isnot [int] -and $schemaVersion -isnot [long]) -or $schemaVersion -ne 1) {
+            throw "Unsupported SchemaVersion. Expected integer 1."
         }
     }
 }
@@ -1118,12 +1148,37 @@ function Test-SoftwareRequirementConfig {
         }
     }
 
-    $name = Get-ConfigValue -Object $Software -Name 'Name' -Default ''
-    if ([string]::IsNullOrWhiteSpace([string]$name)) {
+    foreach ($stringProp in @('Name', 'Command', 'Service', 'Path', 'PackageId', 'Version', 'VersionPattern')) {
+        if (Test-HasConfigProperty -Object $Software -Name $stringProp) {
+            $propValue = Get-ConfigValue -Object $Software -Name $stringProp
+            if ($propValue -isnot [string] -or [string]::IsNullOrWhiteSpace($propValue)) {
+                return [pscustomobject]@{
+                    Success  = $false
+                    Strategy = ''
+                    Message  = "Software property '$stringProp' must be a non-empty string."
+                }
+            }
+        }
+    }
+
+    if (-not (Test-HasConfigProperty -Object $Software -Name 'Name')) {
         return [pscustomobject]@{
             Success  = $false
             Strategy = ''
             Message  = 'Software requirement Name is required.'
+        }
+    }
+
+    foreach ($boolProp in @('Required', 'MustBeRunning')) {
+        if (Test-HasConfigProperty -Object $Software -Name $boolProp) {
+            $boolValue = Get-ConfigValue -Object $Software -Name $boolProp
+            if ($boolValue -isnot [bool]) {
+                return [pscustomobject]@{
+                    Success  = $false
+                    Strategy = ''
+                    Message  = "Software property '$boolProp' must be a boolean."
+                }
+            }
         }
     }
 
@@ -1149,7 +1204,7 @@ function Test-SoftwareRequirementConfig {
 
     $hasVersion = Test-HasConfigProperty -Object $Software -Name 'Version'
     if ($hasVersion) {
-        $version = [string](Get-ConfigValue -Object $Software -Name 'Version' -Default '')
+        $version = Get-ConfigValue -Object $Software -Name 'Version'
         if ($version -notmatch '^\d+(?:\.\d+)*(?:\.x)?$') {
             return [pscustomobject]@{
                 Success  = $false
@@ -1177,12 +1232,26 @@ function Test-SoftwareRequirementConfig {
             }
         }
 
-        $versionPattern = [string](Get-ConfigValue -Object $Software -Name 'VersionPattern' -Default '')
+        $versionPattern = Get-ConfigValue -Object $Software -Name 'VersionPattern'
         if ($versionPattern -notmatch '\(\?<version>') {
             return [pscustomobject]@{
                 Success  = $false
                 Strategy = $detection.Strategy
                 Message  = "VersionPattern must contain a named capture group '(?<version>...)'."
+            }
+        }
+
+        try {
+            [void][regex]::new(
+                $versionPattern,
+                [System.Text.RegularExpressions.RegexOptions]::IgnoreCase
+            )
+        }
+        catch {
+            return [pscustomobject]@{
+                Success  = $false
+                Strategy = $detection.Strategy
+                Message  = 'VersionPattern is not a valid regular expression.'
             }
         }
     }
@@ -1196,12 +1265,40 @@ function Test-SoftwareRequirementConfig {
             }
         }
 
-        $versionArgs = @(Get-ConfigValue -Object $Software -Name 'VersionArguments' -Default @())
-        if ($versionArgs.Count -lt 1) {
+        $versionArgs = $null
+        if ($Software -is [System.Collections.IDictionary]) {
+            $versionArgs = $Software['VersionArguments']
+        }
+        else {
+            $versionArgs = $Software.PSObject.Properties['VersionArguments'].Value
+        }
+        if ($versionArgs -isnot [System.Array] -or $versionArgs.Count -lt 1) {
             return [pscustomobject]@{
                 Success  = $false
                 Strategy = $detection.Strategy
-                Message  = 'VersionArguments must contain at least one argument.'
+                Message  = 'VersionArguments must be a non-empty array of strings.'
+            }
+        }
+
+        $seenArgs = [System.Collections.Generic.HashSet[string]]::new(
+            [System.StringComparer]::Ordinal
+        )
+
+        foreach ($arg in $versionArgs) {
+            if ($arg -isnot [string]) {
+                return [pscustomobject]@{
+                    Success  = $false
+                    Strategy = $detection.Strategy
+                    Message  = 'VersionArguments must contain only strings.'
+                }
+            }
+
+            if (-not $seenArgs.Add($arg)) {
+                return [pscustomobject]@{
+                    Success  = $false
+                    Strategy = $detection.Strategy
+                    Message  = 'VersionArguments elements must be unique.'
+                }
             }
         }
     }
@@ -1592,12 +1689,26 @@ function Test-SoftwareRequirements {
             -Software $item
 
         if (-not $configCheck.Success) {
+            $displayName = if ($name -is [string] -and -not [string]::IsNullOrWhiteSpace($name)) {
+                $name
+            }
+            else {
+                'Unnamed software'
+            }
+
+            $requiredFlag = if ($required -is [bool]) {
+                $required
+            }
+            else {
+                $true
+            }
+
             Add-CheckResult `
-                -Status $failureStatus `
+                -Status 'FAIL' `
                 -Category 'Software' `
-                -Name $name `
+                -Name $displayName `
                 -Message $configCheck.Message `
-                -Required $required `
+                -Required $requiredFlag `
                 -FailureKind 'Configuration'
 
             continue
