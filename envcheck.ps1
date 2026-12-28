@@ -2473,7 +2473,7 @@ function ConvertFrom-DotEnvContent {
         }
 
         if ($entries.ContainsKey($key)) {
-            Write-Warning "Duplicate key '$key' in '$SourceLabel' on line $lineNumber; using latest value."
+            throw "Duplicate key '$key' in '$SourceLabel' on line $lineNumber."
         }
 
         $entries[$key] = $value

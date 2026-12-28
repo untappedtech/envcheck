@@ -273,6 +273,64 @@ Null, empty, and whitespace-only values fail validation. Secret values are never
 PASS  API_TOKEN    ********
 ```
 
+## Comparing .env files
+
+`envcheck` includes a read-only CLI mode for comparing two `.env` files and detecting configuration drift:
+
+```powershell
+.\envcheck.ps1 -CompareEnvA .\.env.dev -CompareEnvB .\.env.prod
+```
+
+This mode compares two files side by side. It is separate from `.env`-backed requirement validation (`Source: "DotEnv"` in `envcheck.json`), which remains a planned V0.2 capability.
+
+### Comparison parameters
+
+| Parameter | Purpose |
+| --- | --- |
+| `-CompareEnvA <path>` | Path to Environment A `.env` file (must be paired with `-CompareEnvB`) |
+| `-CompareEnvB <path>` | Path to Environment B `.env` file (must be paired with `-CompareEnvA`) |
+| `-CompareFilter <categories>` | Filter displayed rows while keeping full summary counts (`All`, `MissingFromA`, `MissingFromB`, `Different`, `EmptyVsPopulated`, `Identical`). Defaults to `All`. |
+| `-RevealKeys <names>` | Optional list of exact (case-sensitive) variable names whose values may be displayed unmasked. |
+
+Example with filtering and explicit reveal:
+
+```powershell
+.\envcheck.ps1 -CompareEnvA .\.env.dev -CompareEnvB .\.env.prod -CompareFilter Different,MissingFromB -RevealKeys APP_ENV
+```
+
+### Difference categories
+
+Each variable is classified into one of five categories:
+
+- **Missing from A** (`MissingFromA`) — present in B only
+- **Missing from B** (`MissingFromB`) — present in A only
+- **Different values** (`Different`) — present in both with different values (including empty vs whitespace-only)
+- **Empty vs populated** (`EmptyVsPopulated`) — present in both, one is empty or whitespace-only and the other is populated
+- **Identical** (`Identical`) — present in both with exact ordinal match
+
+### Masking and security
+
+- Populated values are masked as `********` by default.
+- Missing and empty states are shown explicitly as `<missing>`, `<empty>`, and `<whitespace>`.
+- Only exact key names listed in `-RevealKeys` are displayed unmasked.
+- File contents are read into memory only and are never persisted or logged.
+- Parse errors include the file path, line number, and (for duplicates) key name—never raw line contents or values.
+
+### Parsing rules
+
+- Files are read as UTF-8. A leading UTF-8 BOM (`0xFEFF`) is stripped, and `CRLF`, `LF`, and `CR` line endings are normalized.
+- Blank lines and lines beginning with `#` are ignored.
+- An optional case-sensitive `export ` prefix is stripped before parsing.
+- Keys are **case-sensitive** (ordinal comparison), so `APP_ENV` and `app_env` are treated as distinct variables.
+- Keys must match `^[A-Za-z_][A-Za-z0-9_]*$`.
+- **Duplicate keys are rejected** with a parse error (exit code `2`) naming the key and line number.
+- Parsing splits on the first `=`, preserving additional `=` characters in values.
+- Single-quoted values (`'...'`) are parsed verbatim; double-quoted values (`"..."`) support `\"`, `\\`, `\n`, `\r`, and `\t` escapes without double-unescaping.
+- Quoted values preserve `#` and `=`, allow trailing inline `#` comments after the closing quote, and reject unexpected characters after the closing quote.
+- Unterminated quotes and malformed lines fail with a parse error (exit code `2`).
+- Unquoted inline `#` comments are not stripped (to avoid corrupting unquoted values containing `#`).
+- Variable interpolation and multiline quoted values are not supported.
+
 ## Required files
 
 Files can be required as part of the environment specification:
@@ -462,11 +520,11 @@ Summary
 
 ## Exit codes
 
-| Code | Meaning                              |
-| ---- | ------------------------------------ |
-| `0`  | All required checks passed           |
-| `1`  | One or more required checks failed   |
-| `2`  | envcheck itself encountered an error |
+| Code | Validation mode                      | Comparison mode                                            |
+| ---- | ------------------------------------ | ---------------------------------------------------------- |
+| `0`  | All required checks passed           | No drift detected (all variables identical)                |
+| `1`  | One or more required checks failed   | Drift detected (one or more non-identical variables)       |
+| `2`  | envcheck itself encountered an error | Invalid arguments, missing file, or `.env` parse error     |
 
 ## Design principles
 
@@ -523,7 +581,7 @@ If envcheck cannot confidently distinguish safe remediation from potentially des
 
 ## Planned capabilities
 
-- `.env` file parsing and validation
+- `.env`-backed environment requirement validation (distinct from the implemented `.env` comparison mode)
 - PHP extension validation
 - PATH precedence validation
 - Windows optional-feature and Docker backend validation

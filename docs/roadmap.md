@@ -22,6 +22,7 @@ The current Windows PowerShell prototype supports or is intended to support:
 - custom version extraction patterns,
 - required and optional requirements,
 - secret environment-variable redaction,
+- `.env` configuration comparison and drift detection (read-only CLI mode with masking, filtering, and strict parsing),
 - required/nonempty file checks,
 - TCP connectivity checks,
 - broken-installation detection,
@@ -111,7 +112,19 @@ These capabilities have concrete use cases but should follow V0.1 stabilization.
 
 ### Dotenv support
 
-Add explicit environment sources:
+Basic `.env` parsing and read-only side-by-side comparison (`-CompareEnvA` / `-CompareEnvB`) are already implemented in `envcheck.ps1`, including:
+
+- UTF-8 BOM stripping and `CRLF` / `LF` / `CR` normalization,
+- comments, blank lines, and case-sensitive `export ` prefix handling,
+- case-sensitive key comparison and duplicate-key rejection (parse error, exit code `2`),
+- splitting on the first `=` and preserving `=` and `#` inside quoted values,
+- single-pass double-quote unescaping (`\"`, `\\`, `\n`, `\r`, `\t`) and verbatim single-quoted values,
+- rejecting unterminated quotes, unexpected trailing characters after closing quotes, and malformed keys,
+- default masking (`********`) with explicit per-key `-RevealKeys`,
+- category filtering (`-CompareFilter`) with full summary counts,
+- and no execution, variable interpolation, or multiline quoted values.
+
+What remains planned for V0.2 is **`.env`-backed requirement validation**—using dotenv files as a configuration source for `Environment` checks in `envcheck.json`:
 
 ```json
 {
@@ -123,17 +136,7 @@ Add explicit environment sources:
 }
 ```
 
-Initial dotenv behavior should:
-
-- ignore comments and blank lines,
-- split on the first `=`,
-- preserve additional `=` characters in values,
-- support matching outer quotes,
-- optionally accept `export `,
-- treat empty values as unsatisfied requirements,
-- never execute dotenv content,
-- never expose secret values,
-- and avoid variable interpolation initially.
+This future mode will reuse the same safe parsing rules (never executing dotenv content, never exposing secret values, rejecting invalid syntax, and treating empty values as unsatisfied requirements) without variable interpolation or multiline values initially.
 
 ### PATH precedence validation
 
@@ -344,7 +347,7 @@ The rewrite should encode the stable domain model, not preserve prototype accide
 Only pursue these if real users require them:
 
 - environment snapshots,
-- environment diffing,
+- broader environment diffing beyond `.env` files,
 - machine-to-machine comparison,
 - CI validation of environment specifications,
 - generated onboarding reports,

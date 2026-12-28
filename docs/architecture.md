@@ -286,6 +286,53 @@ Null, empty, and whitespace-only values do not satisfy a requirement. Secret val
 
 Future configuration sources may include dotenv files without changing the core requirement semantics.
 
+## .env configuration comparison and drift detection
+
+envcheck provides a separate, read-only CLI mode for comparing two `.env` files (`-CompareEnvA` and `-CompareEnvB`). Unlike planned `.env`-backed requirement validation (which will validate configured keys in `envcheck.json` against a dotenv source), comparison mode diffs two dotenv files directly without loading `envcheck.json` or running system checks.
+
+### Pipeline
+
+```text
+Read-DotEnvFile
+    UTF-8 read, strip leading BOM (0xFEFF), split on CRLF / LF / CR
+        |
+        v
+ConvertFrom-DotEnvContent
+    strict single-pass line parser, duplicate-key rejection
+        |
+        v
+Compare-DotEnvConfiguration
+    ordinal union & classification across 5 categories
+        |
+        v
+Write-EnvComparisonReport
+    masked side-by-side console table, optional filtering, summary counts
+```
+
+### Parsing and validation semantics
+
+- **Encoding and line endings**: Files are read with `-Raw -Encoding UTF8`, any leading BOM (`0xFEFF`) is removed, and `\r\n`, `\n`, and `\r` line endings are normalized.
+- **Comments and prefixes**: Blank lines and `#`-prefixed comment lines are skipped. An optional case-sensitive `export ` prefix is removed.
+- **Keys**: Keys must match `^[A-Za-z_][A-Za-z0-9_]*$` and are compared **case-sensitively** (`System.StringComparer.Ordinal`). Duplicate keys within the same file are rejected with a parse error naming only the key, source label, and line number (exit code `2`).
+- **Values and quoting**:
+  - Splits on the first `=`, preserving subsequent `=` characters.
+  - Single-quoted values (`'...'`) are taken verbatim.
+  - Double-quoted values (`"..."`) are scanned in a single pass and unescape `\"`, `\\`, `\n`, `\r`, and `\t` without double-unescaping.
+  - Quoted values preserve `#` and `=`, permit trailing whitespace and `#` comments after the closing quote, and reject unexpected trailing characters.
+  - Unterminated quotes and malformed lines fail immediately with exit code `2`.
+  - Unquoted values are trimmed and inline `#` comments are not stripped.
+- **Out of scope**: Variable interpolation and multiline quoted values are intentionally unsupported.
+
+### Classification and output
+
+- Categories: `MissingFromA`, `MissingFromB`, `EmptyVsPopulated`, `Different`, `Identical`.
+- Empty (`""`) and whitespace-only values are distinct from populated values (`EmptyVsPopulated`) and from each other (`Different`, rendered as `<empty>` vs `<whitespace>`).
+- Populated values are masked as `********` by default; `-RevealKeys` exposes only exact ordinal key matches.
+- `-CompareFilter` restricts displayed rows while summary counts always reflect the full comparison.
+- Parse errors and warnings never emit raw line contents or secret values.
+- File contents remain strictly in memory and are never persisted.
+- Exit codes: `0` when all variables are identical, `1` when drift is detected, `2` on invalid arguments, missing files, or parse errors.
+
 ## File requirements
 
 ```json
