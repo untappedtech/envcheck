@@ -1,0 +1,55 @@
+# Ignore PowerShell module build output
+*.ps1xml
+*.cdxml
+*.xsd
+
+# Ignore compiled help files
+*.dll
+*.exe
+*.pdb
+
+# Ignore NuGet/PSGallery package files
+*.nupkg
+*.zip
+
+# Ignore temporary files
+*.tmp
+*.log
+*.bak
+*.swp
+*.swo
+
+# Ignore VS Code settings and workspace files
+.vscode/
+.history/
+
+# Ignore PlatyPS temp files
+Docs/*.xml
+
+# Ignore PowerShellGet cache
+PSGetModuleInfo.xml
+
+# Ignore build output folders
+bin/
+obj/
+out/
+Release/
+Debug/
+
+# Ignore test results
+TestResults/
+*.trx
+*.coverage
+*.coveragexml
+
+# Ignore OS-specific files
+.DS_Store
+Thumbs.db
+ehthumbs.db
+desktop.ini
+
+# Ignore user-specific files
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
