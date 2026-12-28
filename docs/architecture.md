@@ -23,7 +23,23 @@ Remediation
     optionally changes only states that are safe to change automatically
 ```
 
-The current implementation is a PowerShell prototype. The prototype exists to stabilize the domain model before a future strongly typed implementation is considered.
+The current implementation is a PowerShell module (`EnvCheck/`) compatible with Windows PowerShell 5.1+, with a thin backward-compatible CLI wrapper at `envcheck.ps1`. The prototype exists to stabilize the domain model before a future strongly typed implementation is considered.
+
+### Module layout
+
+```text
+EnvCheck/
+    EnvCheck.psd1    module manifest (exports 3 public functions)
+    EnvCheck.psm1    module loader and default module state
+    Public/          one file per exported function:
+                     - Invoke-EnvCheck.ps1
+                     - Compare-EnvCheckEnvironment.ps1
+                     - Test-EnvCheckConfiguration.ps1
+    Private/         one file per internal function
+envcheck.ps1         thin CLI wrapper that imports EnvCheck.psd1 and owns exit codes
+```
+
+The three public functions return structured result objects and never call `exit`. Root `envcheck.ps1` preserves all legacy CLI parameters and maps results/errors to exit codes `0`, `1`, and `2`.
 
 ## Core design principles
 

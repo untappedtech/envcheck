@@ -47,6 +47,34 @@ Edit `envcheck.json` to describe the environment, then run:
 .\envcheck.ps1
 ```
 
+### PowerShell module
+
+The authoritative implementation lives in the `EnvCheck/` PowerShell module:
+
+```text
+EnvCheck/
+├── EnvCheck.psd1
+├── EnvCheck.psm1
+├── Public/
+│   ├── Invoke-EnvCheck.ps1
+│   ├── Compare-EnvCheckEnvironment.ps1
+│   └── Test-EnvCheckConfiguration.ps1
+└── Private/
+    └── <one file per internal function>.ps1
+```
+
+Import the module and call the exported functions directly (none of them call `exit`):
+
+```powershell
+Import-Module .\EnvCheck\EnvCheck.psd1
+
+Test-EnvCheckConfiguration -Path .\envcheck.json
+Invoke-EnvCheck -Config .\envcheck.json
+Compare-EnvCheckEnvironment -EnvA .\.env.dev -EnvB .\.env.prod
+```
+
+`.\envcheck.ps1` is retained as a thin backward-compatible CLI wrapper that imports `EnvCheck\EnvCheck.psd1`, dispatches to the module, and owns process exit codes (`0`, `1`, `2`).
+
 External JSON configuration is the recommended way to use envcheck. Embedded PowerShell configuration exists primarily as a fallback and for development or testing.
 
 ## Configuration loading
